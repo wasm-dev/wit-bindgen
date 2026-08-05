@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Validate version and source branch
         id: metadata
@@ -71,7 +71,9 @@ jobs:
             exit 1
           fi
 
-          source_sha=$(git rev-parse HEAD)
+          # Use the event SHA instead of relying on the checkout directory's
+          # git metadata. This also works for manually dispatched runs.
+          source_sha="$SOURCE_SHA"
           echo "checkout_ref=$source_sha" >> "$GITHUB_OUTPUT"
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
