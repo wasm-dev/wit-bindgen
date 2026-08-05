@@ -538,17 +538,30 @@ contact a maintainer.
 
 [Zulip]: https://bytecodealliance.zulipchat.com/
 
-For maintainers, the release process looks like:
+For this fork, release artifacts are built by the `Release CLI` workflow. The
+workflow produces the same seven platform archives as the upstream release:
+Linux x86_64/aarch64/riscv64gc, macOS x86_64/aarch64, and Windows
+x86_64/aarch64. GitHub also adds the source archives and displays SHA-256
+digests for the uploaded files.
 
-* Go to [this link](https://github.com/bytecodealliance/wit-bindgen/actions/workflows/release-process.yml)
-* Click on "Run workflow" in the UI.
-* Use the default `bump` argument and hit "Run workflow"
-* Wait for a PR to be created by CI. You can watch the "Actions" tab for if
-  things go wrong.
-* When the PR opens, close it then reopen it. Don't ask questions.
-* Review the PR, approve it, then queue it for merge.
+To publish a release from `kotlin-wasmline`:
 
-That should be it, but be sure to keep an eye on CI in case anything goes wrong.
+1. Push `kotlin-wasmline` to the fork. If you want to use the manual Actions
+   trigger, make it the fork's default branch in GitHub settings.
+2. Update the workspace version in `Cargo.toml` and push the branch.
+3. Create and push a matching tag, for example:
+
+   ```sh
+   git tag v0.57.2
+   git push origin v0.57.2
+   ```
+
+4. The `Release CLI` workflow builds all targets and creates the release in
+   the current GitHub repository with generated release notes.
+
+The workflow can also be started from the Actions UI on `kotlin-wasmline`.
+When started manually, leave `release_tag` empty to use `v<workspace version>`;
+the workflow creates that tag from the selected commit before publishing.
 
 # License
 
