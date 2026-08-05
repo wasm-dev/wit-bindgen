@@ -1,0 +1,211 @@
+# Build and publish the CLI archives used by the upstream wit-bindgen releases.
+#
+# A tag push is the normal release path. workflow_dispatch is also supported so
+# a maintainer can release the current kotlin-wasmline commit without creating
+# the tag locally first.
+
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (defaults to v<workspace version>)"
+        required: false
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate release source
+    runs-on: ubuntu-latest
+    outputs:
+      checkout_ref: ${{ steps.metadata.outputs.checkout_ref }}
+      release_tag: ${{ steps.metadata.outputs.release_tag }}
+      source_sha: ${{ steps.metadata.outputs.source_sha }}
+      version: ${{ steps.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Validate version and source branch
+        id: metadata
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          version=$(./ci/print-current-version.sh)
+          expected_tag="v${version}"
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            release_tag="$REF_NAME"
+          else
+            if [[ "$REF_NAME" != "kotlin-wasmline" ]]; then
+              echo "workflow_dispatch must run from kotlin-wasmline (got $REF_NAME)" >&2
+              exit 1
+            fi
+            release_tag="${RELEASE_TAG_INPUT:-$expected_tag}"
+          fi
+
+          if [[ "$release_tag" != "$expected_tag" ]]; then
+            echo "release tag $release_tag does not match workspace version $version" >&2
+            exit 1
+          fi
+
+          source_sha=$(git rev-parse HEAD)
+          echo "checkout_ref=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.build }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: x86_64-linux
+            os: ubuntu-latest
+            env:
+              CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+              DOCKER_IMAGE: ./ci/docker/x86_64-linux/Dockerfile
+          - build: aarch64-linux
+            os: ubuntu-latest
+            env:
+              CARGO_BUILD_TARGET: aarch64-unknown-linux-gnu
+              DOCKER_IMAGE: ./ci/docker/aarch64-linux/Dockerfile
+          - build: riscv64gc-linux
+            os: ubuntu-latest
+            env:
+              CARGO_BUILD_TARGET: riscv64gc-unknown-linux-gnu
+              DOCKER_IMAGE: ./ci/docker/riscv64gc-linux/Dockerfile
+          - build: x86_64-macos
+            os: macos-latest
+            env:
+              CARGO_BUILD_TARGET: x86_64-apple-darwin
+              MACOSX_DEPLOYMENT_TARGET: "10.12"
+          - build: aarch64-macos
+            os: macos-latest
+            env:
+              CARGO_BUILD_TARGET: aarch64-apple-darwin
+              MACOSX_DEPLOYMENT_TARGET: "10.12"
+          - build: x86_64-windows
+            os: windows-latest
+            env:
+              CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+              RUSTFLAGS: -Ctarget-feature=+crt-static
+          - build: aarch64-windows
+            os: windows-11-arm
+            env:
+              CARGO_BUILD_TARGET: aarch64-pc-windows-msvc
+              RUSTFLAGS: -Ctarget-feature=+crt-static
+    env: ${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          submodules: true
+
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - name: Install target
+        run: rustup target add "$CARGO_BUILD_TARGET"
+
+      - name: Build release binary
+        run: ./ci/build-release-artifacts.sh
+
+      - name: Package release archive
+        run: ./ci/build-tarballs.sh "${{ matrix.build }}"
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: bins-${{ matrix.build }}
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bins-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify release archives
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected=(
+            "dist/wit-bindgen-${VERSION}-aarch64-linux.tar.gz"
+            "dist/wit-bindgen-${VERSION}-aarch64-macos.tar.gz"
+            "dist/wit-bindgen-${VERSION}-aarch64-windows.zip"
+            "dist/wit-bindgen-${VERSION}-riscv64gc-linux.tar.gz"
+            "dist/wit-bindgen-${VERSION}-x86_64-linux.tar.gz"
+            "dist/wit-bindgen-${VERSION}-x86_64-macos.tar.gz"
+            "dist/wit-bindgen-${VERSION}-x86_64-windows.zip"
+          )
+
+          for archive in "${expected[@]}"; do
+            test -f "$archive" || {
+              echo "missing release archive: $archive" >&2
+              exit 1
+            }
+          done
+
+          actual=$(find dist -maxdepth 1 -type f | wc -l)
+          test "$actual" -eq "${#expected[@]}" || {
+            echo "expected ${#expected[@]} archives, found $actual" >&2
+            find dist -maxdepth 1 -type f -print >&2
+            exit 1
+          }
+
+      - name: Create immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            gh release create "$RELEASE_TAG" \
+              --verify-tag \
+              --generate-notes \
+              --title "$RELEASE_TAG" \
+              dist/*
+          else
+            gh release create "$RELEASE_TAG" \
+              --target "$SOURCE_SHA" \
+              --generate-notes \
+              --title "$RELEASE_TAG" \
+              dist/*
+          fi

@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [kotlin]
+    branches: [kotlin, kotlin-wasmline]
   pull_request:
-    branches: [kotlin]
+    branches: [kotlin, kotlin-wasmline]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
